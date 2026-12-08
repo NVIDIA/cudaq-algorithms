@@ -20,6 +20,10 @@ of ``A`` lands off-diagonal in the dilation, which is also the way to
 encode a matrix with negative diagonal entries, since the symmetric
 two-sided oracle construction cannot represent those directly.
 
+With ``antisymmetric=True`` a real antisymmetric ``A`` is encoded as
+``H = iA`` without a dilation, which costs fewer qubits than
+``dilate=True`` (``SparseOracleEncoding`` has the construction).
+
 ``max_entries`` bounds the classical table the from-data oracles compile
 (``slots * dim`` QROM entries). Above it ``encode_sparse`` raises: a huge
 dense matrix has no good generic route, and the fix is structure —
@@ -29,16 +33,17 @@ for the shape).
 The report carries ``alpha``, ``qubits`` (system + ancilla), ``nnz``,
 ``max_row_nnz`` (the largest number of nonzeros in a row), ``slots`` (the
 structure slots the matching assignment uses, which set ``alpha``;
-possibly more than ``max_row_nnz``), ``dim``, ``dilated`` and
-``value_bits``, and surfaces a one-line summary in ``repr()``; ``report``
-is ``None`` on encodings built directly.
+possibly more than ``max_row_nnz``), ``dim``, ``dilated``,
+``antisymmetric`` and ``value_bits``, and surfaces a one-line summary in
+``repr()``; ``report`` is ``None`` on encodings built directly.
 """
 
 from __future__ import annotations
 
 import math
 
-from ._entries import _coerce_entries, _first_asymmetry
+from ._entries import (_coerce_entries, _first_asymmetry,
+                       _require_antisymmetric)
 from ._from_data import _assign_slots, qrom_oracles
 from ._sparse_oracle import SparseOracleEncoding
 
@@ -62,6 +67,7 @@ def encode_sparse(matrix,
                   value_bits: int = 8,
                   dim: int | None = None,
                   dilate: bool = False,
+                  antisymmetric: bool = False,
                   max_entries: int = 4096) -> SparseOracleEncoding:
     """Encode a sparse real matrix on the sparse-access oracle construction.
 
@@ -71,7 +77,7 @@ def encode_sparse(matrix,
         A dense 2-D array, a ``scipy.sparse`` matrix, or a
         ``(rows, cols, vals)`` tuple of parallel integer-indexed sequences.
         Must be symmetric with a non-negative diagonal unless
-        ``dilate=True``.
+        ``dilate=True``, and antisymmetric with ``antisymmetric=True``.
     value_bits
         Fixed-point angle bits of the value oracle (quantization bound
         ``h * (pi/2) * 2^-value_bits`` per element).
@@ -84,6 +90,9 @@ def encode_sparse(matrix,
         ``False`` (default) raises on non-symmetric input, including a
         symmetric matrix supplied as one triangle, and on negative
         diagonal entries.
+    antisymmetric
+        ``True`` encodes ``H = iA`` for a real antisymmetric ``A``
+        (``A^T = -A``, zero diagonal). Exclusive with ``dilate``.
     max_entries
         Budget for the from-data oracles' classical table (``slots * dim``
         QROM entries); above it this raises pointing at hand-written
@@ -101,10 +110,20 @@ def encode_sparse(matrix,
         raise ValueError("value_bits must be a positive integer")
     value_bits = int(value_bits)
 
+    if dilate and antisymmetric:
+        raise ValueError(
+            "dilate=True and antisymmetric=True are exclusive: an "
+            "antisymmetric A is encoded directly as iA, with no dilation")
+    antisymmetric = bool(antisymmetric)
+
     size, entries = _coerce_entries(matrix, dim)
     if not entries:
         raise ValueError("matrix has no nonzero entries: nothing to encode")
-    asymmetry = _first_asymmetry(entries)
+    if antisymmetric:
+        _require_antisymmetric(
+            entries, "antisymmetric=True encodes iA for a real A with "
+            "A^T = -A and a zero diagonal; pass dilate=True for a general A")
+    asymmetry = None if antisymmetric else _first_asymmetry(entries)
     if asymmetry is not None and not dilate:
         i, j, value, partner = asymmetry
         raise ValueError(
@@ -153,13 +172,17 @@ def encode_sparse(matrix,
             f"alpha = d_padded * h = {1 << m1} * {h} overflows to infinity; "
             "rescale the matrix (the encoding is of H / alpha, so a common "
             "factor costs nothing)")
+    value_width = value_bits + (1 if antisymmetric else 2)
     qubits = (num_system + (m1 + 2 + num_system) +
-              (value_bits + 2 + (2 * num_system + d_slots)))
+              (value_width + (2 * num_system + d_slots)))
 
     keys = sorted(entries)
     triples = ([int(i) for i, _ in keys], [int(j) for _, j in keys],
                [float(entries[key]) for key in keys])
-    oracles = qrom_oracles(triples, value_bits, dim=size)
+    oracles = qrom_oracles(triples,
+                           value_bits,
+                           dim=size,
+                           antisymmetric=antisymmetric)
     encoding = SparseOracleEncoding(oracles, num_system=num_system)
     encoding.report = {
         "alpha": alpha,
@@ -169,6 +192,7 @@ def encode_sparse(matrix,
         "slots": d_slots,
         "dim": size,
         "dilated": dilated,
+        "antisymmetric": antisymmetric,
         "value_bits": value_bits,
     }
     return encoding

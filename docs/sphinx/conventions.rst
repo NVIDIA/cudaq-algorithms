@@ -118,7 +118,8 @@ array, a ``scipy.sparse`` matrix (anything with ``tocoo()``), or
 ``dim=``; duplicate triples sum, zero entries are dropped, and a
 non-power-of-two dimension is zero-padded to the ``2^num_system`` register.
 Symmetry is judged with a matrix-relative tolerance ``1e-12 * max|H|`` and
-a missing mirror counts as an asymmetry. A Hermitian dilation
+a missing mirror counts as an asymmetry (``antisymmetric=True`` checks
+``A^T = -A`` the same way and needs a zero diagonal). A Hermitian dilation
 ``[[0, A], [A^T, 0]]`` adds one system qubit as the most significant bit:
 ``A`` occupies the upper-right block, so basis states with the halves bit
 ``0`` index rows of ``A`` and states with the halves bit ``1`` index columns.

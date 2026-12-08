@@ -113,6 +113,10 @@ cosine and a sine polynomial in ``H/alpha`` — and they are recombined:
    evolved = recover_real_time_evolution(cos_state, sin_state,
                                          cos_phases, sin_phases)
 
+The default assumes a real ``H`` and a real input. For ``H = iA`` (e.g.
+``encode_sparse(A, antisymmetric=True)``) pass ``hamiltonian="imaginary"``
+to get the real vector ``exp(At)|psi>``.
+
 Phase-angle **generation** is external to the library. The primitives
 consume whatever `PhaseSequence` they are handed, so any source of angles
 works — you can supply your own. `QSPPACK <https://github.com/qsppack/QSPPACK>`_

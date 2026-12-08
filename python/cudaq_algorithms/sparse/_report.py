@@ -13,4 +13,6 @@ def report_summary(report: dict | None) -> str:
     return (f" [encode_sparse: alpha={report['alpha']:.6g}, "
             f"nnz={report['nnz']}, max_row_nnz={report['max_row_nnz']}, "
             f"slots={report['slots']}, qubits={report['qubits']}" +
-            (", dilated" if report["dilated"] else "") + "]")
+            (", dilated" if report["dilated"] else "") +
+            (", antisymmetric (H = iA)" if report["antisymmetric"] else "") +
+            "]")

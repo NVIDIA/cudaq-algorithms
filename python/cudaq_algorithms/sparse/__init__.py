@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Sparse-access block encodings.
 
-The sparse-access block encoding of real symmetric matrices
+The sparse-access block encoding of real symmetric matrices (or ``iA``
+for a real antisymmetric ``A``)
 (:class:`SparseOracleEncoding`), three ways to feed it (:func:`banded_oracles`,
 :func:`qrom_oracles`, :class:`OracleKernels`), and the data-level constructor
 (:func:`encode_sparse`). These names are also re-exported from the package

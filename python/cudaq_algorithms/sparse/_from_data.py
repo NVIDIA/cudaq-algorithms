@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """QROM-backed sparse-access oracles built from matrix data.
 
-``qrom_oracles`` compiles the entries of a real symmetric sparse matrix
-into an ``OracleKernels`` bundle for ``SparseOracleEncoding`` — the
+``qrom_oracles`` compiles the entries of a real symmetric (or, with
+``antisymmetric=True``, antisymmetric) sparse matrix into an
+``OracleKernels`` bundle for ``SparseOracleEncoding`` — the
 generic data-driven route onto the oracle construction, which
 ``encode_sparse`` wraps with validation, optional dilation and a report.
 
@@ -38,9 +39,9 @@ matches are uncomputed afterwards.
 - ``o_val``: one walk XOR-loads, at row ``x`` under slot ``s``, the
   fixed-point angle of ``|H[x, c(s, x)]|`` (``quantized_angle``, the
   module-shared convention of ``_banded``), the sign bit
-  (``H[x, c(s, x)] < 0``), and the upper bit (``x < c(s, x)``). X-only
-  writes keyed on registers the walk never changes: an involution, so
-  ``o_val_adj`` is ``o_val``.
+  (``H[x, c(s, x)] < 0``), and the upper bit (``x < c(s, x)``; not with
+  ``antisymmetric=True``). X-only writes keyed on registers the walk never
+  changes: an involution, so ``o_val_adj`` is ``o_val``.
 - ``o_loc``: the walk cannot write into its own address register, so the
   in-place update ``|x> -> |c(s, x)>`` goes through an ``n``-qubit
   ``out`` scratch: walk once (``out ^= x XOR c(s, x)``), CNOT ``out``
@@ -63,7 +64,8 @@ from __future__ import annotations
 import cudaq
 
 from ._banded import quantized_angle
-from ._entries import _coerce_entries, _first_asymmetry
+from ._entries import (_coerce_entries, _first_asymmetry,
+                       _require_antisymmetric)
 from ..primitives import unary_iteration_kernels
 from ._sparse_oracle import OracleKernels, _retain
 
@@ -97,7 +99,8 @@ def qrom_oracles(matrix,
                  value_bits: int,
                  *,
                  h: float | None = None,
-                 dim: int | None = None) -> OracleKernels:
+                 dim: int | None = None,
+                 antisymmetric: bool = False) -> OracleKernels:
     """QROM-backed oracles for a real symmetric sparse matrix.
 
     Parameters
@@ -106,7 +109,8 @@ def qrom_oracles(matrix,
         A dense 2-D array, a ``scipy.sparse`` matrix, or a
         ``(rows, cols, vals)`` tuple of parallel sequences. Must be
         symmetric with a non-negative diagonal (see the module docstring
-        for the escape hatches).
+        for the escape hatches), or antisymmetric with
+        ``antisymmetric=True``.
     value_bits
         Fixed-point bits for the angle register.
     h
@@ -115,6 +119,9 @@ def qrom_oracles(matrix,
     dim
         Matrix dimension — required with triples, optional (checked)
         otherwise.
+    antisymmetric
+        Take a real antisymmetric ``A`` and return ``phase="imaginary"``
+        oracles, which encode ``H = iA``.
     """
     if int(value_bits) != value_bits or value_bits < 1:
         raise ValueError("value_bits must be a positive integer")
@@ -122,7 +129,10 @@ def qrom_oracles(matrix,
     size, entries = _coerce_entries(matrix, dim)
     if not entries:
         raise ValueError("matrix has no nonzero entries: nothing to encode")
-    asymmetry = _first_asymmetry(entries)
+    if antisymmetric:
+        _require_antisymmetric(
+            entries, "antisymmetric=True needs A^T = -A with a zero diagonal")
+    asymmetry = None if antisymmetric else _first_asymmetry(entries)
     if asymmetry is not None:
         i, j, value, partner = asymmetry
         raise ValueError(
@@ -154,7 +164,8 @@ def qrom_oracles(matrix,
     d_padded = 1 << m
 
     # Classical per-(slot, row) tables: the o_loc XOR deltas and the
-    # packed o_val words [angle(value_bits) | sign | upper].
+    # packed o_val words [angle(value_bits) | sign | upper] (no upper bit
+    # for antisymmetric input).
     delta = [[0] * size for _ in range(num_loc)]
     val = [[0] * size for _ in range(d)]
     for s, matching in enumerate(matchings):
@@ -164,7 +175,7 @@ def qrom_oracles(matrix,
             word = quantized_angle(value, h, value_bits)
             if value < 0.0:
                 word |= 1 << value_bits
-            if row < column:
+            if row < column and not antisymmetric:
                 word |= 1 << (value_bits + 1)
             val[s][row] = word
     if has_diagonal:
@@ -172,8 +183,10 @@ def qrom_oracles(matrix,
             if i == j:
                 val[num_loc][i] = quantized_angle(value, h, value_bits)
 
+    value_width = value_bits + (1 if antisymmetric else 2)
+
     def val_body(row: int) -> list:
-        return [("x_w", s, t) for s in range(d) for t in range(value_bits + 2)
+        return [("x_w", s, t) for s in range(d) for t in range(value_width)
                 if (val[s][row] >> t) & 1]
 
     # X-only writes keyed on the (unchanged) address and match bits: each
@@ -242,7 +255,7 @@ def qrom_oracles(matrix,
     @cudaq.kernel
     def qrom_o_val(slot: cudaq.qview, system: cudaq.qview,
                    value_and_sign: cudaq.qview, work: cudaq.qview):
-        """XOR-load of the (angle, sign, upper) word for (slot, row).
+        """XOR-load of the (angle, sign[, upper]) word for (slot, row).
 
         Its own inverse: X-only writes keyed on unchanged registers.
         """
@@ -274,4 +287,5 @@ def qrom_oracles(matrix,
                          value_bits=value_bits,
                          num_work=num_work,
                          slot_flip=list(range(d_padded)),
-                         num_system=n)
+                         num_system=n,
+                         phase="imaginary" if antisymmetric else "real")
