@@ -312,16 +312,24 @@ dilation).
    enc = encode_sparse(matrix, value_bits=6)   # qrom_oracles + SparseOracleEncoding
    enc.report["alpha"], enc.report["slots"], enc.report["qubits"]
    enc = encode_sparse(a, dilate=True)         # [[0, A], [A^T, 0]] of a general A
+   enc = encode_sparse(a, antisymmetric=True)  # H = iA of a real antisymmetric A
    walk = Walk(enc)                            # same consumers as PauliLCU
 
 `encode_sparse` validates the data, prices the construction classically
 and attaches the figures as ``encoding.report`` (``alpha``, ``qubits``,
 ``nnz``, ``max_row_nnz``, ``slots``, ``dim``, ``dilated``,
-``value_bits``). It encodes a *symmetric* matrix with a non-negative
-diagonal: anything else raises unless ``dilate=True`` asks for the
-Hermitian dilation ``[[0, A], [A^T, 0]]`` on one extra system qubit (the
+``antisymmetric``, ``value_bits``). It encodes a *symmetric* matrix with a
+non-negative diagonal: anything else raises unless ``dilate=True`` asks for
+the Hermitian dilation ``[[0, A], [A^T, 0]]`` on one extra system qubit (the
 halves bit is the most significant), as
 `SparseOracleEncoding.from_general_oracles` does for oracles.
+
+**Purely imaginary Hamiltonians.** For a real antisymmetric ``A``
+(``A^T = -A``, zero diagonal), ``H = iA`` is Hermitian and
+``exp(-iHt) = exp(At)``. ``antisymmetric=True`` encodes ``iA`` without the
+dilation, saving its system qubit, the dual copy and one scratch qubit at
+the same ``alpha``. Hand-written oracles opt in with
+``OracleKernels(phase="imaginary")``.
 
 **What the oracle contract requires.** An `OracleKernels` bundle supplies
 ``o_loc`` / ``o_val`` and their explicit inverses, the slot count ``d``,

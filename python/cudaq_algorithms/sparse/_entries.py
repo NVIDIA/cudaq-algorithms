@@ -15,7 +15,10 @@ import math
 
 import numpy as np
 
-__all__ = ["_coerce_entries", "_first_asymmetry", "_real_entry"]
+__all__ = [
+    "_coerce_entries", "_first_asymmetry", "_real_entry",
+    "_require_antisymmetric"
+]
 
 
 def _real_entry(value, i: int, j: int) -> float:
@@ -117,3 +120,22 @@ def _first_asymmetry(entries: dict) -> tuple | None:
         if partner is None or abs(value - partner) > tol:
             return i, j, value, 0.0 if partner is None else partner
     return None
+
+
+def _require_antisymmetric(entries: dict, remedy: str) -> None:
+    """Raise on the first entry violating ``A^T = -A`` (zero diagonal).
+
+    Uses the tolerance of ``_first_asymmetry``; ``remedy`` ends the message.
+    """
+    scale = max((abs(v) for v in entries.values()), default=1.0)
+    tol = 1e-12 * scale
+    for (i, j), value in sorted(entries.items()):
+        if i == j:
+            raise ValueError(
+                f"matrix is not antisymmetric at ({i}, {i}): the diagonal "
+                f"entry {value} must be zero; {remedy}")
+        partner = entries.get((j, i), 0.0)
+        if abs(value + partner) > tol:
+            raise ValueError(
+                f"matrix is not antisymmetric at ({i}, {j}): {value} vs "
+                f"{partner} at ({j}, {i}); {remedy}")

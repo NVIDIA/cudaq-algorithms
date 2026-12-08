@@ -302,22 +302,34 @@ class QSVT:
 
 
 def recover_real_time_evolution(
-        cos_state: ArrayLike, sin_state: ArrayLike,
+        cos_state: ArrayLike,
+        sin_state: ArrayLike,
         cos_phases: Sequence[float],
-        sin_phases: Sequence[float]) -> NDArray[np.complex128]:
+        sin_phases: Sequence[float],
+        *,
+        hamiltonian: str = "real") -> NDArray[np.complex128]:
     """Combine cosine/sine QSP components into ``exp(-i H t)|psi>``.
 
     ``cos_state`` and ``sin_state`` are good-subspace statevectors produced
     by running qsp-convention sequences through the QSVT circuit (which
     executes doubled projector phases); the per-sequence global phase
-    ``exp(i * sum(phases))`` is removed here. Valid for real Hamiltonians and
-    real input states, where the cosine/sine parts live in the real/imaginary
-    components.
+    ``exp(i * sum(phases))`` is removed here. The input state must be real.
+
+    ``hamiltonian="real"`` (default) is for a real ``H``, where the
+    cosine/sine parts are the real/imaginary components.
+    ``hamiltonian="imaginary"`` is for ``H = iA`` with ``A`` real
+    antisymmetric, where both parts are real; the result is ``exp(A t)|psi>``.
     """
     import numpy as np
+
+    if hamiltonian not in ("real", "imaginary"):
+        raise ValueError(
+            f"hamiltonian must be 'real' or 'imaginary', got {hamiltonian!r}")
 
     cos_state = np.asarray(cos_state, dtype=np.complex128)
     sin_state = np.asarray(sin_state, dtype=np.complex128)
     cos_state = cos_state * np.exp(-1.0j * np.sum(cos_phases))
     sin_state = sin_state * np.exp(-1.0j * np.sum(sin_phases))
+    if hamiltonian == "imaginary":
+        return (2.0 * (cos_state.real + sin_state.real)).astype(np.complex128)
     return 2.0 * (cos_state.real + 1.0j * sin_state.imag)

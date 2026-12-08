@@ -3,8 +3,9 @@
 """Sparse-access block encoding from user-supplied structure oracles.
 
 ``SparseOracleEncoding`` block-encodes a real symmetric ``d``-sparse
-matrix ``H`` from two oracles (plus hand-written inverses): a *location*
-oracle giving the column structure and a *value* oracle giving fixed-point
+matrix ``H`` (or ``H = iA`` for a real antisymmetric ``A``, see below)
+from two oracles (plus hand-written inverses): a *location* oracle giving
+the column structure and a *value* oracle giving fixed-point
 matrix-element angles. The encoded block is ``H / alpha`` with the honest
 padded normalization ``alpha = d_padded * h`` (``d_padded = 2^ceil(log2
 d)``, ``h >= max |H_ij|``).
@@ -35,6 +36,8 @@ Construction (T . S . T-dagger)
 
     ancilla = [slot(m) | flag_a | flag_b | dual(n) | value(value_bits) |
                sign | upper | work]
+
+(no ``upper`` qubit with ``phase = "imaginary"``)
 
 
 - ``T``: diffusion (Hadamards) over the slot register; CNOT-copy of the
@@ -76,6 +79,17 @@ multiply to ``-1`` exactly for negative off-diagonal elements. Negative
 is ``|chi|^2`` = +1 for any convention); encode such operators via
 ``from_general_oracles`` (Hermitian dilation) or shift the diagonal.
 
+Purely imaginary convention (``phase = "imaginary"``)
+-----------------------------------------------------
+
+For a real antisymmetric ``A`` (``A^T = -A``, zero diagonal), ``H = iA``
+is Hermitian and can be encoded without the dilation. ``o_val`` loads the
+angle of ``|A_{x, y}|`` and a ``sign`` bit, with no ``upper`` bit, and
+``T`` applies ``exp(+i pi/4)`` or, with the sign set, ``exp(-i pi/4)``.
+The mirror entry has the opposite sign, so ket and bra sides multiply to
+``i sgn A_{x, y}`` and the block is ``iA / alpha``. Everything else is
+unchanged. The diagonal must be zero (it would come out real).
+
 Oracle contract (``OracleKernels``)
 -----------------------------------
 
@@ -107,6 +121,8 @@ another slot (loading it again would count it twice): the
 ``value_and_sign[value_bits + 1]``. The assignment must be consistent
 across reverse slots: the entry ``H_{x, y}`` of slot ``s`` and its mirror
 ``H_{y, x}`` of slot ``slot_flip[s]`` carry the same magnitude and sign.
+With ``phase = "imaginary"`` there is no upper bit and the mirror
+carries the *opposite* sign.
 ``work`` provides ``num_work`` scratch qubits that must be returned to
 ``|0>``.
 
@@ -201,6 +217,10 @@ class OracleKernels:
     num_system
         System width the kernels were built for, or ``None`` if the
         kernels are width-agnostic; the encoding rejects a mismatch.
+    phase
+        ``"real"`` (default) for a real symmetric ``H``, or
+        ``"imaginary"`` for ``H = iA`` with ``A`` real antisymmetric
+        (``o_val`` then writes no upper bit).
     """
 
     o_loc: Any
@@ -213,6 +233,10 @@ class OracleKernels:
     num_work: int = 0
     slot_flip: list[int] | None = field(default=None)
     num_system: int | None = None
+    phase: str = "real"
+
+
+_PHASES = ("real", "imaginary")
 
 
 class SparseOracleEncoding:
@@ -257,6 +281,9 @@ class SparseOracleEncoding:
         for name in ("o_loc", "o_loc_adj", "o_val", "o_val_adj"):
             if getattr(oracles, name) is None:
                 raise ValueError(f"oracles.{name} is required")
+        if oracles.phase not in _PHASES:
+            raise ValueError(
+                f"oracles.phase={oracles.phase!r} is not one of {_PHASES}")
 
         d = int(oracles.d)
         m = max(1, (d - 1).bit_length())
@@ -298,6 +325,9 @@ class SparseOracleEncoding:
         self._d_padded = d_padded
         self._h = float(oracles.h)
         self._value_bits = int(oracles.value_bits)
+        self._phase = oracles.phase
+        self._value_width = self._value_bits + (1 if self._phase == "imaginary"
+                                                else 2)
         self._num_work = max(1, int(oracles.num_work))  # >= 1: an empty
         # work view must never cross the kernel boundary (the same padding
         # rationale as cuda-quantum#4847's empty-list restriction).
@@ -306,7 +336,7 @@ class SparseOracleEncoding:
         ]
 
         self._num_block_ancilla = m + 2 + self._num_system
-        self._num_scratch = self._value_bits + 2 + self._num_work
+        self._num_scratch = self._value_width + self._num_work
         self._build_kernels()
 
     # ------------------------------------------------------------------
@@ -319,14 +349,15 @@ class SparseOracleEncoding:
         m = self._m
         n_sys = self._num_system
         vb = self._value_bits
+        nv = self._value_width
         nw = self._num_work
         fa = m
         fb = m + 1
         d0 = m + 2
         v0 = m + 2 + n_sys
         sign_q = v0 + vb
-        upper_q = v0 + vb + 1
-        w0 = v0 + vb + 2
+        upper_q = v0 + vb + 1  # real convention only
+        w0 = v0 + nv
         n_anc = self.num_ancilla
         patterns = list(self._flip_patterns)
         num_patterns = len(patterns)
@@ -339,6 +370,42 @@ class SparseOracleEncoding:
         o_val = self._oracles.o_val
         o_val_adj = self._oracles.o_val_adj
 
+        if self._phase == "imaginary":
+
+            @cudaq.kernel
+            def load_phase(ancilla: cudaq.qview):
+                """exp(+i pi/4) on flag_b, exp(-i pi/4) when sign is set."""
+                r1(0.5 * _HALF_PI, ancilla[fb])
+                r1.ctrl(-_HALF_PI, ancilla[sign_q], ancilla[fb])
+
+            @cudaq.kernel
+            def unload_phase(ancilla: cudaq.qview):
+                """Inverse of ``load_phase``."""
+                r1.ctrl(_HALF_PI, ancilla[sign_q], ancilla[fb])
+                r1(-0.5 * _HALF_PI, ancilla[fb])
+        else:
+
+            @cudaq.kernel
+            def load_phase(ancilla: cudaq.qview):
+                """+i / -i on flag_b for a negative entry below / above
+                the diagonal (module docstring, sign convention)."""
+                r1.ctrl(_HALF_PI, ancilla[sign_q], ancilla[upper_q],
+                        ancilla[fb])
+                x(ancilla[upper_q])
+                r1.ctrl(-_HALF_PI, ancilla[sign_q], ancilla[upper_q],
+                        ancilla[fb])
+                x(ancilla[upper_q])
+
+            @cudaq.kernel
+            def unload_phase(ancilla: cudaq.qview):
+                """Inverse of ``load_phase``."""
+                x(ancilla[upper_q])
+                r1.ctrl(_HALF_PI, ancilla[sign_q], ancilla[upper_q],
+                        ancilla[fb])
+                x(ancilla[upper_q])
+                r1.ctrl(-_HALF_PI, ancilla[sign_q], ancilla[upper_q],
+                        ancilla[fb])
+
         @cudaq.kernel
         def t_iso(ancilla: cudaq.qview, system: cudaq.qview):
             """The T factor: diffusion, copy, o_loc, angle load onto fb."""
@@ -349,34 +416,28 @@ class SparseOracleEncoding:
             o_loc(ancilla.front(m), ancilla[d0:d0 + n_sys],
                   ancilla[w0:w0 + nw])
             o_val(ancilla.front(m), ancilla[d0:d0 + n_sys],
-                  ancilla[v0:v0 + vb + 2], ancilla[w0:w0 + nw])
+                  ancilla[v0:v0 + nv], ancilla[w0:w0 + nw])
             for k in range(vb):
                 ry.ctrl(3.141592653589793 * (1 << k) / (1 << vb),
                         ancilla[v0 + k], ancilla[fb])
-            r1.ctrl(_HALF_PI, ancilla[sign_q], ancilla[upper_q], ancilla[fb])
-            x(ancilla[upper_q])
-            r1.ctrl(-_HALF_PI, ancilla[sign_q], ancilla[upper_q], ancilla[fb])
-            x(ancilla[upper_q])
+            load_phase(ancilla)
             x(ancilla[fb])
             o_val_adj(ancilla.front(m), ancilla[d0:d0 + n_sys],
-                      ancilla[v0:v0 + vb + 2], ancilla[w0:w0 + nw])
+                      ancilla[v0:v0 + nv], ancilla[w0:w0 + nw])
 
         @cudaq.kernel
         def t_iso_adj(ancilla: cudaq.qview, system: cudaq.qview):
             """Hand-written exact reversal of ``t_iso``."""
             o_val(ancilla.front(m), ancilla[d0:d0 + n_sys],
-                  ancilla[v0:v0 + vb + 2], ancilla[w0:w0 + nw])
+                  ancilla[v0:v0 + nv], ancilla[w0:w0 + nw])
             x(ancilla[fb])
-            x(ancilla[upper_q])
-            r1.ctrl(_HALF_PI, ancilla[sign_q], ancilla[upper_q], ancilla[fb])
-            x(ancilla[upper_q])
-            r1.ctrl(-_HALF_PI, ancilla[sign_q], ancilla[upper_q], ancilla[fb])
+            unload_phase(ancilla)
             for j in range(vb):
                 k = vb - 1 - j
                 ry.ctrl(-3.141592653589793 * (1 << k) / (1 << vb),
                         ancilla[v0 + k], ancilla[fb])
             o_val_adj(ancilla.front(m), ancilla[d0:d0 + n_sys],
-                      ancilla[v0:v0 + vb + 2], ancilla[w0:w0 + nw])
+                      ancilla[v0:v0 + nv], ancilla[w0:w0 + nw])
             o_loc_adj(ancilla.front(m), ancilla[d0:d0 + n_sys],
                       ancilla[w0:w0 + nw])
             for k in range(n_sys):
@@ -479,9 +540,10 @@ class SparseOracleEncoding:
             controlled_reflect_about_zero(control_and_ancilla)
             controlled_apply_u(control_and_ancilla, system)
 
-        _retain(t_iso, t_iso_adj, s_swap, controlled_s_swap, apply_u,
-                controlled_apply_u, walk_step, adjoint_walk_step,
-                controlled_walk_step, controlled_adjoint_walk_step)
+        _retain(load_phase, unload_phase, t_iso, t_iso_adj, s_swap,
+                controlled_s_swap, apply_u, controlled_apply_u, walk_step,
+                adjoint_walk_step, controlled_walk_step,
+                controlled_adjoint_walk_step)
         self._apply = apply_u
         self._controlled_apply = controlled_apply_u
         self._walk_step = walk_step
@@ -514,8 +576,8 @@ class SparseOracleEncoding:
 
     @property
     def num_scratch(self) -> int:
-        """Value/sign/upper/work qubits, deterministically ``|0>`` outside
-        the oracle-load window inside U_A."""
+        """Value/sign(/upper)/work qubits, deterministically ``|0>``
+        outside the oracle-load window inside U_A."""
         return self._num_scratch
 
     @property
@@ -538,6 +600,12 @@ class SparseOracleEncoding:
         return self._value_bits
 
     @property
+    def phase(self) -> str:
+        """``"real"`` (``H`` real symmetric) or ``"imaginary"`` (``H = iA``,
+        ``A`` real antisymmetric)."""
+        return self._phase
+
+    @property
     def alpha(self) -> float:
         """Honest padded normalization: alpha = d_padded * h."""
         return self._d_padded * self._h
@@ -552,7 +620,8 @@ class SparseOracleEncoding:
                 f"ancilla_qubits={self.num_ancilla} "
                 f"(block {self.num_block_ancilla} + "
                 f"scratch {self.num_scratch}), "
-                f"value_bits={self.value_bits}, "
+                f"value_bits={self.value_bits}, " +
+                (f"phase={self.phase!r}, " if self.phase != "real" else "") +
                 f"alpha={self.alpha:.6g})") + report_summary(self.report)
 
     # ------------------------------------------------------------------
@@ -716,6 +785,10 @@ class SparseOracleEncoding:
                 raise ValueError(f"oracles.{name} is required")
         if int(oracles.d) != oracles.d or oracles.d < 1:
             raise ValueError("oracles.d must be a positive integer (d >= 1)")
+        if oracles.phase != "real":
+            raise ValueError(
+                "from_general_oracles needs phase='real' oracles; encode "
+                "phase='imaginary' oracles with SparseOracleEncoding")
         if (oracles.num_system is not None
                 and int(oracles.num_system) != int(num_system)):
             raise ValueError(
