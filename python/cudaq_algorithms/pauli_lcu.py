@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from fractions import Fraction
 from typing import TYPE_CHECKING, TypeAlias, Union
 
 import cudaq
@@ -505,6 +506,12 @@ class PauliLCU:
         Alias-table keep precision in bits (``>= 1``, default 8) for
         ``backend="alias"``; not accepted with ``"exact"``, which has no
         alias table.
+
+    Raises
+    ------
+    ValueError
+        If the retained one-norm ``alpha`` is zero or nonfinite, or the
+        identity sum ``constant_term`` is nonfinite even when excluded.
     """
 
     def __init__(self,
@@ -526,14 +533,14 @@ class PauliLCU:
         self._backend = backend
         self._mu: int | None = mu  # validated by LCUBlockEncoding
         self._num_system = width
-        self._constant = 0.0
+        identity_coefficients = []
         kept = []
         for coeff, word in pairs:
             if abs(coeff) < coefficient_threshold:
                 continue
             identity = set(word) == {"I"}
             if identity:
-                self._constant += coeff
+                identity_coefficients.append(coeff)
                 if not include_identity:
                     continue
             kept.append((coeff, word))
@@ -542,6 +549,15 @@ class PauliLCU:
 
         self._terms = kept
         self._alpha = sum(abs(c) for c, _ in kept)
+        if not math.isfinite(self._alpha) or self._alpha <= 0.0:
+            raise ValueError("PauliLCU alpha must be positive and finite")
+
+        # Signed identity terms can cancel after an intermediate overflow.
+        # Sum them exactly and round only the final offset to float.
+        try:
+            self._constant = float(sum(map(Fraction, identity_coefficients)))
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("PauliLCU constant_term must be finite") from exc
 
         self._lcu: LCUBlockEncoding | None = None
         if self._backend == "alias":

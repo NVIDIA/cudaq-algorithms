@@ -3,6 +3,7 @@
 """Correctness tests for the PauliLCU block encoding (dense references)."""
 
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -86,6 +87,44 @@ def test_identity_term_handling():
     assert excluded.constant_term == pytest.approx(0.2)
     assert excluded.num_terms == 2
     assert excluded.alpha == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("backend", ["exact", "alias"])
+def test_rejects_overflowing_normalization(backend):
+    maximum = sys.float_info.max
+    with pytest.raises(ValueError, match="alpha.*finite"):
+        PauliLCU([(maximum, "X"), (maximum, "Z")], backend=backend)
+
+
+@pytest.mark.parametrize("backend", ["exact", "alias"])
+def test_rejects_overflowing_excluded_identity(backend):
+    maximum = sys.float_info.max
+    with pytest.raises(ValueError, match="constant_term.*finite"):
+        PauliLCU([(maximum, "I"), (maximum, "I"), (1.0, "X")],
+                 include_identity=False,
+                 backend=backend)
+
+
+def test_excluded_identity_cancellation_survives_intermediate_overflow():
+    maximum = sys.float_info.max
+    enc = PauliLCU([(maximum, "I"), (maximum, "I"), (-maximum, "I"),
+                    (1.0, "X")],
+                   include_identity=False)
+    assert enc.constant_term == maximum
+    assert enc.alpha == 1.0
+
+
+def test_rejects_zero_normalization_when_threshold_is_zero():
+    with pytest.raises(ValueError, match="alpha.*positive"):
+        PauliLCU({"X": 0.0}, coefficient_threshold=0.0)
+
+
+def test_largest_finite_normalization_preserves_prepare_weights_and_signs():
+    half = sys.float_info.max / 2
+    enc = PauliLCU([(half, "X"), (-half, "Z")])
+    assert enc.alpha == sys.float_info.max
+    assert enc.kernel_args[0] == pytest.approx([math.pi / 2])
+    assert enc.kernel_args[-1] == [1, -1]
 
 
 def test_walk_moments_match_chebyshev():
