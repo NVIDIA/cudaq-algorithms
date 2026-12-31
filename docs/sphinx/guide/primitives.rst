@@ -188,6 +188,58 @@ fixed-width expansion of the increment's gate sequence, CUDA-Q's
 one X, using five extra qubits. The choice therefore depends on which
 controlled gates the backend implements directly.
 
+On CUDA-Q 0.17.0, the default Python pipeline can leave a dynamically
+empty slice undefined when it crosses a kernel call. The guard above
+works with the default target. For unguarded slices on ``qpp-cpu``, the
+experimental compile target below runs the Python cleanup pass again
+after inlining. The empty suffix then has size zero.
+
+.. code-block:: python
+
+   import cudaq
+   from cudaq._experimental import CompileTarget
+   from cudaq_algorithms.primitives import increment
+
+   @cudaq.kernel
+   def bump(width: int, start: int):
+       q = cudaq.qvector(width)
+       increment(q[start:])
+
+   target = CompileTarget(
+       custom_pipeline="func.func(py-frontend-cleanup,canonicalize)")
+   cudaq.set_target("qpp-cpu", compile_target=target)
+   try:
+       unchanged = cudaq.get_state(bump, 4, 4)  # |0000>
+       shifted = cudaq.get_state(bump, 4, 1)    # |0010>
+   finally:
+       cudaq.reset_target()
+
+For QIR Base export, supply concrete arguments and select a gate basis
+that decomposes X gates with multiple controls. This avoids a simulator
+runtime call that the Base profile rejects. The following uses ``bump``
+from above. Decomposition may allocate extra qubits. The first translation
+specializes the gates but can retain arguments in the entry point. For
+consumers that require a parameterless entry point, use a kernel builder
+as shown in the second translation.
+
+.. code-block:: python
+
+   from cudaq._experimental import QuakeReferenceSemanticsProfile
+
+   profile = QuakeReferenceSemanticsProfile(
+       basis_gates=["h", "s", "t", "x", "x(1)"])
+   target = CompileTarget(ir_output_profile=profile, codegen="qir-base")
+   cudaq.set_target("qpp-cpu", compile_target=target)
+   try:
+       qir = cudaq.translate(bump, 4, 0, format="qir-base")
+
+       increment.compile()
+       circuit = cudaq.make_kernel()
+       circuit.apply_call(increment, circuit.qalloc(4))
+       fixed_qir = cudaq.translate(circuit, format="qir-base")
+   finally:
+       cudaq.reset_target()
+
 Register and constant arithmetic
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
