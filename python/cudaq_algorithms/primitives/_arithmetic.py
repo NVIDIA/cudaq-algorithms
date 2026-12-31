@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reversible in-place integer arithmetic device kernels.
 
-Two families: CDKM/Cuccaro ripple-carry (``arXiv:quant-ph/0410184``) and Draper
-QFT arithmetic (``arXiv:quant-ph/0008033``). Both are little-endian --
+Unit shifts, CDKM/Cuccaro ripple-carry (``arXiv:quant-ph/0410184``) and Draper
+QFT arithmetic (``arXiv:quant-ph/0008033``). All are little-endian --
 ``register[0]`` is the least-significant bit (see ``docs/conventions.md``).
 Per-operation gate costs are documented on each kernel and pinned by the
-resource-contract tests in ``tests/python/test_primitives_arithmetic.py``.
+resource tests in ``tests/python/test_primitives_arithmetic.py`` and
+``tests/python/test_unit_shifts.py``.
 
 Registers passed to one op must be pairwise disjoint: the kernels never
 alias-check, and overlapping views (e.g. ``add_register(a, a, carry)``, or a
@@ -33,6 +34,8 @@ from __future__ import annotations
 import cudaq
 
 __all__ = [
+    "increment",
+    "decrement",
     "add_register",
     "subtract_register",
     "add_constant",
@@ -48,6 +51,38 @@ __all__ = [
     "cmp_ge_constant_qft_shift",
     "cmp_ge_constant_qft_shift_adj",
 ]
+
+
+@cudaq.kernel
+def increment(target: cudaq.qview):
+    """Add one modulo ``2**n`` to a little-endian view of width ``n``.
+
+    The empty register is unchanged. No carry or workspace is allocated.
+    For nonempty views the circuit uses one X and one controlled X for
+    each control count from 1 to n-1, before decomposition. External
+    controls must be disjoint from the target.
+    """
+    n = target.size()
+    if n > 0:
+        # Read the lower bits before changing them.
+        for k in range(n - 1, 0, -1):
+            x.ctrl(target[0:k], target[k])
+        x(target[0])
+
+
+@cudaq.kernel
+def decrement(target: cudaq.qview):
+    """Subtract one modulo ``2**n`` in place, reversing ``increment``.
+
+    The little-endian view can be empty. The workspace and gate counts
+    match ``increment``. External controls must be disjoint from the target.
+    """
+    n = target.size()
+    if n > 0:
+        x(target[0])
+        for k in range(1, n):
+            x.ctrl(target[0:k], target[k])
+
 
 # ============================================================================
 # CDKM / Cuccaro ripple-carry family
