@@ -17,7 +17,7 @@ the environment covers the rest — fp32 defaults would fail their
 tolerances). ``df_encoding.py`` is excluded: it is the bring-your-own
 encoding *module*, imported by its sibling demo and by
 ``test_df_encoding.py``, not a standalone script. Dependencies: two
-examples need ``pyscf`` and two need ``qsppack``; both are installed by
+examples need ``pyscf`` and others need ``qsppack``; both are installed by
 every CI lane, and the examples fail with a one-line install hint rather
 than a traceback if they are missing.
 """
