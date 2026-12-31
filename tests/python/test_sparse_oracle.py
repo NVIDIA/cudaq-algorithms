@@ -535,6 +535,57 @@ def test_encoding_validation_raises():
                              num_system=2)
 
 
+def test_periodic_boundary_validation():
+    with pytest.raises(ValueError, match="boundary"):
+        banded_oracles([0], [1.], 1, 3, boundary="reflect")
+    for n, offsets in [(1, [1, -1]), (2, [-2, 2]), (3, [7, -1])]:
+        for hermitian in (True, False):
+            with pytest.raises(ValueError, match="distinct modulo"):
+                banded_oracles(offsets, [-1., -1.],
+                               n,
+                               3,
+                               boundary="periodic",
+                               hermitian=hermitian)
+    with pytest.raises(ValueError, match="negation"):
+        banded_oracles([1], [-1.], 2, 3, boundary="periodic")
+    with pytest.raises(ValueError, match="symmetric"):
+        banded_oracles([1, 3], [1., .5], 2, 3, boundary="periodic")
+    with pytest.raises(ValueError, match="diagonal"):
+        banded_oracles([0], [-1.], 1, 3, boundary="periodic")
+
+
+def test_periodic_involution_with_clean_scratch():
+    # Check the entire supported subspace, not just the good block. The
+    # columns must stay in that subspace, be orthonormal and form a
+    # Hermitian matrix. Use the two-site ring to keep the test small.
+    oracles = banded_oracles([0, 1], [2.5, -2.], 1, 2, boundary="periodic")
+    encoding = SparseOracleEncoding(oracles, num_system=1)
+    apply_u = encoding.apply_kernel()
+    n = encoding.num_system
+    width = n + encoding.num_block_ancilla
+    scratch = encoding.num_scratch
+
+    @cudaq.kernel
+    def run(ket: cudaq.State):
+        data = cudaq.qvector(ket)
+        apply_u(data[n:width + scratch], data[0:n])
+
+    dim = 1 << width
+    columns = []
+    for j in range(dim):
+        ket = np.zeros(dim << scratch, dtype=complex)
+        ket[j] = 1.
+        result = np.array(cudaq.get_state(run, state_from(ket)))
+        np.testing.assert_allclose(result[dim:], 0., atol=1e-10)
+        columns.append(result[:dim])
+    unitary = np.column_stack(columns)
+    np.testing.assert_allclose(unitary, unitary.conj().T, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(unitary.conj().T @ unitary,
+                               np.eye(dim),
+                               atol=1e-10,
+                               rtol=0)
+
+
 def test_banded_validation_raises():
     with pytest.raises(ValueError, match="same length"):
         banded_oracles([0, 1], [1.0], num_system=2, value_bits=4)
