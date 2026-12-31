@@ -164,3 +164,80 @@ def test_logical_resources(n, inverse):
     assert result.num_qubits == n
     assert result.count("x") == n
     assert all(result.count_controls("x", k) == 1 for k in range(n))
+
+
+@cudaq.kernel
+def _window(state: cudaq.State, lo: int, hi: int, inverse: int,
+            controlled: int):
+    q = cudaq.qvector(state)
+    view = q[lo:hi]
+    if controlled:
+        if inverse:
+            cudaq.control(decrement, q[hi], view)
+        else:
+            cudaq.control(increment, q[hi], view)
+    else:
+        if inverse:
+            decrement(view)
+        else:
+            increment(view)
+
+
+@pytest.fixture
+def compile_api():
+    # CUDA-Q 0.16 ships a different experimental compile target API.
+    from conftest import cudaq_version
+    version = cudaq_version()
+    if version is not None and version < (0, 17, 0):
+        pytest.skip("These compile target options require CUDA-Q 0.17")
+    from cudaq import _experimental
+    return _experimental
+
+
+def test_dynamic_empty_slice(compile_api):
+    # On 0.17 a slice can reach the callee before its size has folded to
+    # zero. Repeat the Python cleanup once the shift has been inlined.
+    target = compile_api.CompileTarget(
+        custom_pipeline="func.func(py-frontend-cleanup,canonicalize)")
+    cudaq.set_target("qpp-cpu", compile_target=target)
+    ket = _ket(4)
+    for lo, hi in [(0, 0), (2, 2), (3, 3), (4, 4), (1, 3)]:
+        for inverse in (0, 1):
+            # A control at q[hi] selects the odd blocks of size 2**hi.
+            for controlled in range(2 if hi < 4 else 1):
+                blocks = ket.reshape(-1, 1 << hi)
+                expected = blocks.copy()
+                step = (-1 if inverse else 1) << lo
+                active = slice(1, None, 2) if controlled else slice(None)
+                expected[active] = np.roll(blocks[active], step, axis=1)
+                actual = _run(_window, ket, lo, hi, inverse, controlled)
+                np.testing.assert_allclose(actual,
+                                           expected.ravel(),
+                                           atol=1e-12,
+                                           rtol=0)
+
+
+def test_unit_shift_qir_base(compile_api):
+    # The simulator accepts arbitrary control counts. Base-profile QIR
+    # needs those controls decomposed before translation.
+    profile = compile_api.QuakeReferenceSemanticsProfile(
+        basis_gates=["h", "s", "t", "x", "x(1)"])
+    target = compile_api.CompileTarget(ir_output_profile=profile,
+                                       codegen="qir-base")
+    cudaq.set_target("qpp-cpu", compile_target=target)
+    for inverse, shift in enumerate((increment, decrement)):
+        specialized = cudaq.translate(_resources,
+                                      4,
+                                      inverse,
+                                      format="qir-base")
+        shift.compile()
+        circuit = cudaq.make_kernel()
+        circuit.apply_call(shift, circuit.qalloc(4))
+        fixed = cudaq.translate(circuit, format="qir-base")
+        assert any(
+            line.startswith("define void ") and "()" in line
+            for line in fixed.splitlines())
+        for qir in (specialized, fixed):
+            assert '"qir_profiles"="base_profile"' in qir
+            assert "__quantum__qis__cnot__body" in qir
+            assert "generalizedInvoke" not in qir
