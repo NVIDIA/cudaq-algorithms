@@ -20,6 +20,9 @@ inverse-composable); the module docstrings state the coherent costs the
 minted kernels actually have, and the resource tests pin them against
 the compiler.
 
+For a one-step cyclic shift, ``increment`` and ``decrement`` act in place
+without a work register.
+
 The reversible integer arithmetic device kernels (:mod:`._arithmetic`)
 are the in-place little-endian adders and comparators the lookup-based
 constructions compose with: the CDKM/Cuccaro ripple-carry family
@@ -65,9 +68,9 @@ from ._alias_sampling import AliasSamplingPrepare
 from ._arithmetic import (add_constant, add_constant_qft, add_register,
                           cmp_ge_constant, cmp_ge_constant_qft_shift,
                           cmp_ge_constant_qft_shift_adj, cmp_ge_register,
-                          cmp_gt_register, iqft, phase_add_constant, qft,
-                          subtract_constant, subtract_constant_qft,
-                          subtract_register)
+                          cmp_gt_register, decrement, increment, iqft,
+                          phase_add_constant, qft, subtract_constant,
+                          subtract_constant_qft, subtract_register)
 from ._qrom import QROM
 from ._unary_iteration import UnaryIterationKernels, unary_iteration_kernels
 
@@ -83,6 +86,8 @@ __all__ = [
     "cmp_ge_constant_qft_shift_adj",
     "cmp_ge_register",
     "cmp_gt_register",
+    "decrement",
+    "increment",
     "iqft",
     "phase_add_constant",
     "qft",
