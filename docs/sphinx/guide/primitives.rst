@@ -111,7 +111,7 @@ workspace checks, including a resource-only strategy crossover table.
 Modular arithmetic and comparison flags
 ---------------------------------------
 
-These primitives support two approaches to reversible arithmetic: **CDKM
+The two general approaches to reversible arithmetic are **CDKM
 ripple-carry arithmetic** and **QFT arithmetic**. Both operate coherently on
 superpositions, so each integer component undergoes the corresponding
 arithmetic operation without measurement.
@@ -154,6 +154,91 @@ Import these kernels from `cudaq_algorithms.primitives`. Their signatures
 are rendered explicitly here because automatic API documentation does not
 render decorated CUDA-Q kernels. See :doc:`../api/arithmetic` for the
 indexed reference, including Fourier transforms and Fourier-basis addition.
+
+Unit shifts
+~~~~~~~~~~~
+
+For a cyclic counter, import ``increment`` and ``decrement`` from
+``cudaq_algorithms.primitives``. The kernels preserve relative phases,
+discard overflow and allocate no scratch qubits. For example, on a
+four-qubit register holding 13, incrementing just the upper two bits
+gives 1. The lower two bits are unchanged.
+
+.. code-block:: python
+
+   import cudaq
+   from cudaq_algorithms.primitives import increment, decrement
+
+   @cudaq.kernel
+   def shift(q: cudaq.qview, control: cudaq.qubit):
+       if q.size() > 2:
+           increment(q[2:])
+           cudaq.control(decrement, control, q[2:])
+
+The control must be outside ``q``. Its active branch reverses the shift.
+Both kernels leave a zero-width register unchanged. Guard the slice
+before constructing it if its start can reach the end of the register.
+
+For an eight-bit increment, CUDA-Q 0.17.0 reports eight logical X-family
+gates on eight qubits, including one seven-control X. At constant one,
+the ripple-carry implementation uses 17 qubits and 14 Toffolis. The QFT
+version uses eight qubits and 56 controlled phase rotations. In a separate
+fixed-width expansion of the increment's gate sequence, CUDA-Q's
+``multicontrol-decomposition`` pass produced 36 Toffolis, one CNOT and
+one X, using five extra qubits. The choice therefore depends on which
+controlled gates the backend implements directly.
+
+On CUDA-Q 0.17.0, the default Python pipeline can leave a dynamically
+empty slice undefined when it crosses a kernel call. The guard above
+works with the default target. For unguarded slices on ``qpp-cpu``, the
+experimental compile target below runs the Python cleanup pass again
+after inlining. The empty suffix then has size zero.
+
+.. code-block:: python
+
+   import cudaq
+   from cudaq._experimental import CompileTarget
+   from cudaq_algorithms.primitives import increment
+
+   @cudaq.kernel
+   def bump(width: int, start: int):
+       q = cudaq.qvector(width)
+       increment(q[start:])
+
+   target = CompileTarget(
+       custom_pipeline="func.func(py-frontend-cleanup,canonicalize)")
+   cudaq.set_target("qpp-cpu", compile_target=target)
+   try:
+       unchanged = cudaq.get_state(bump, 4, 4)  # |0000>
+       shifted = cudaq.get_state(bump, 4, 1)    # |0010>
+   finally:
+       cudaq.reset_target()
+
+For QIR Base export, supply concrete arguments and select a gate basis
+that decomposes X gates with multiple controls. This avoids a simulator
+runtime call that the Base profile rejects. The following uses ``bump``
+from above. Decomposition may allocate extra qubits. The first translation
+specializes the gates but can retain arguments in the entry point. For
+consumers that require a parameterless entry point, use a kernel builder
+as shown in the second translation.
+
+.. code-block:: python
+
+   from cudaq._experimental import QuakeReferenceSemanticsProfile
+
+   profile = QuakeReferenceSemanticsProfile(
+       basis_gates=["h", "s", "t", "x", "x(1)"])
+   target = CompileTarget(ir_output_profile=profile, codegen="qir-base")
+   cudaq.set_target("qpp-cpu", compile_target=target)
+   try:
+       qir = cudaq.translate(bump, 4, 0, format="qir-base")
+
+       increment.compile()
+       circuit = cudaq.make_kernel()
+       circuit.apply_call(increment, circuit.qalloc(4))
+       fixed_qir = cudaq.translate(circuit, format="qir-base")
+   finally:
+       cudaq.reset_target()
 
 Register and constant arithmetic
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
