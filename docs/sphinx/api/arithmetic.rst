@@ -12,11 +12,12 @@ kernels.
 Register conventions
 --------------------
 
-Integer registers are nonempty, unsigned, and little-endian: qubit zero
-has weight one. An n-qubit binary register represents integers modulo
-``2**n``. Every quantum view passed to an operation must be pairwise
-disjoint from the others and have the stated width. Carry/work views
-start in zero and are restored to zero unless stated otherwise.
+Integer registers are unsigned and little-endian. Qubit zero has weight
+one. An n-qubit register represents integers modulo ``2**n``. Only the
+unit shifts below also accept a zero-width register. Views passed to an
+operation must be pairwise disjoint and have the stated widths. Carry
+and work views start in zero and are restored to zero unless stated
+otherwise.
 
 These are caller preconditions, not runtime validation. Pass matching
 operand widths, an n-qubit work view, and exactly n constant bits.
@@ -37,6 +38,30 @@ family also supplies explicit inverses.
 See :ref:`guide/primitives:Modular arithmetic and comparison flags` for
 the CDKM/QFT comparison and :ref:`the executable arithmetic tutorial
 <examples_rst/primitives:Reversible modular arithmetic>`.
+
+Unit shifts
+-----------
+
+.. py:function:: increment(target: cudaq.qview)
+
+   Map each basis index j to ``(j + 1) % 2**n``, in place and coherently.
+   The all-ones input wraps to zero. A zero-width register is unchanged.
+   A one-qubit register receives X. No carry or work register is needed.
+
+   :param target: Little-endian n-qubit view, disjoint from external controls.
+
+.. py:function:: decrement(target: cudaq.qview)
+
+   Apply the exact inverse of :func:`increment`. Zero wraps to all ones.
+   The empty register is unchanged. Register and control requirements
+   match those for :func:`increment`.
+
+   :param target: Little-endian n-qubit view, disjoint from external controls.
+
+For either shift on a nonempty register, the logical circuit uses one X
+and one controlled X for each control count from one to n minus one.
+Only the two-control X is a Toffoli. Decomposing gates with more controls
+can increase both depth and workspace.
 
 CDKM addition and subtraction
 -----------------------------
