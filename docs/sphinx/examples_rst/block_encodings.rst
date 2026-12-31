@@ -87,6 +87,27 @@ with QSVT and separates coefficient, polynomial and circuit error budgets.
    :language: python
    :start-after: [Begin Documentation]
 
+A periodic diffusion solve
+--------------------------
+
+A point source at site zero of a ring also reaches the last site. The
+following four-site example encodes both negative corner entries with
+arithmetic shifts and runs a degree-five inverse filter on the three
+distinct eigenvalues of the quantized matrix. It uses QSPPACK for phase
+synthesis and checks the simulator response against a discrete Fourier
+solve. The reported errors separate coefficient quantization, polynomial
+approximation on these nodes and circuit execution. This small filter
+depends on the spectrum of this ring.
+
+Run ``python3 periodic_sparse_solve.py`` with ``qsppack`` installed. The
+four-bit version uses two system qubits, six block ancillas and eight
+scratch qubits. The three bands occupy four slots, giving a normalization
+of 88/9. Reading amplitudes here is simulator postprocessing.
+
+.. literalinclude:: ../examples/python/periodic_sparse_solve.py
+   :language: python
+   :start-after: [Begin Documentation]
+
 The double-factorized block encoding vs a flat PauliLCU
 -------------------------------------------------------
 
