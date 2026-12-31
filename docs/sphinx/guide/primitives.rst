@@ -111,7 +111,7 @@ workspace checks, including a resource-only strategy crossover table.
 Modular arithmetic and comparison flags
 ---------------------------------------
 
-These primitives support two approaches to reversible arithmetic: **CDKM
+The two general approaches to reversible arithmetic are **CDKM
 ripple-carry arithmetic** and **QFT arithmetic**. Both operate coherently on
 superpositions, so each integer component undergoes the corresponding
 arithmetic operation without measurement.
@@ -154,6 +154,39 @@ Import these kernels from `cudaq_algorithms.primitives`. Their signatures
 are rendered explicitly here because automatic API documentation does not
 render decorated CUDA-Q kernels. See :doc:`../api/arithmetic` for the
 indexed reference, including Fourier transforms and Fourier-basis addition.
+
+Unit shifts
+~~~~~~~~~~~
+
+For a cyclic counter, import ``increment`` and ``decrement`` from
+``cudaq_algorithms.primitives``. The kernels preserve relative phases,
+discard overflow and allocate no scratch qubits. For example, on a
+four-qubit register holding 13, incrementing just the upper two bits
+gives 1. The lower two bits are unchanged.
+
+.. code-block:: python
+
+   import cudaq
+   from cudaq_algorithms.primitives import increment, decrement
+
+   @cudaq.kernel
+   def shift(q: cudaq.qview, control: cudaq.qubit):
+       if q.size() > 2:
+           increment(q[2:])
+           cudaq.control(decrement, control, q[2:])
+
+The control must be outside ``q``. Its active branch reverses the shift.
+Both kernels leave a zero-width register unchanged. Guard the slice
+before constructing it if its start can reach the end of the register.
+
+For an eight-bit increment, CUDA-Q 0.17.0 reports eight logical X-family
+gates on eight qubits, including one seven-control X. At constant one,
+the ripple-carry implementation uses 17 qubits and 14 Toffolis. The QFT
+version uses eight qubits and 56 controlled phase rotations. In a separate
+fixed-width expansion of the increment's gate sequence, CUDA-Q's
+``multicontrol-decomposition`` pass produced 36 Toffolis, one CNOT and
+one X, using five extra qubits. The choice therefore depends on which
+controlled gates the backend implements directly.
 
 Register and constant arithmetic
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
