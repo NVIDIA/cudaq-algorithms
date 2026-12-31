@@ -7,8 +7,8 @@ value per band — into an ``OracleKernels`` bundle for
 ``SparseOracleEncoding``: the location oracle is a slot-multiplexed
 constant adder (Draper QFT form: no work qubits), and the value oracle
 selects each band's precomputed fixed-point angle behind a slot match and
-a boundary comparator (bands are *not* periodic: elements that would wrap
-around the matrix edge are encoded as zero).
+a boundary comparator. Bands are clipped by default. Periodic bands keep
+their values across the boundary and use the comparator for row ordering.
 
 The kernels are *flat* — the QFT and comparator circuits of
 ``cudaq_algorithms.primitives._arithmetic`` are inlined rather than
@@ -18,9 +18,9 @@ same ones pinned exhaustively by
 ``tests/python/test_primitives_arithmetic.py``.
 
 For ``hermitian=True`` (direct encoding) the offsets must be closed under
-negation with symmetric band values and a non-negative diagonal (the
-encoding's sign convention cannot represent negative diagonals — see
-``_sparse_oracle``); ``+o/-o`` pairs are laid out on bit-0-adjacent slots
+negation (modulo the dimension for periodic bands). Paired bands must
+have symmetric values. The sign convention requires a non-negative
+diagonal (see ``_sparse_oracle``). The ``+o/-o`` pairs differ in slot bit 0
 so the reverse-slot involution is synthesizable. With ``hermitian=False``
 the bands may describe any real matrix ``A``; the returned bundle has
 ``slot_flip=None`` and is meant for
@@ -31,9 +31,8 @@ Beeumen and Yang, "Explicit quantum circuits for block encodings of
 certain sparse matrices" (arXiv:2203.10236, Sec. 4.2): the location
 oracle is their shift/adder ``O_c`` and the value oracle their Ry-rotation
 ``O_A``, feeding the Hermitian ``T-dagger S T`` assembler of
-``SparseOracleEncoding`` (that paper's Thm. 8.1). Bands are here encoded
-non-periodically (edge elements clipped to zero) rather than as the
-paper's circulant.
+``SparseOracleEncoding`` (that paper's Thm. 8.1). Use ``boundary="periodic"``
+to encode a circulant.
 """
 
 from __future__ import annotations
@@ -74,15 +73,16 @@ def banded_oracles(offsets: Sequence[int],
                    value_bits: int,
                    *,
                    h: float | None = None,
-                   hermitian: bool = True) -> OracleKernels:
-    """Oracles for the banded matrix ``H[j + o, j] = band_values[o]``.
+                   hermitian: bool = True,
+                   boundary: str = "open") -> OracleKernels:
+    """Build sparse-access oracles for clipped or periodic bands.
 
     Parameters
     ----------
     offsets
         Distinct integer band offsets ``o`` (``|o| < 2^num_system``); band
-        ``o`` holds the elements ``H[j + o, j]`` for all in-range ``j`` (no
-        periodic wrap-around). Offsets of any magnitude are applied exactly:
+        ``o`` holds the elements ``H[j + o, j]`` subject to ``boundary``.
+        Offsets of any allowed magnitude are applied exactly:
         the adder and comparator rotations take each constant reduced per
         bit as an integer.
     band_values
@@ -99,7 +99,18 @@ def banded_oracles(offsets: Sequence[int],
         docstring): offsets closed under negation, band values symmetric
         to ``1e-12 * max |band_values|``, non-negative diagonal; ``False``
         produces a dilation-only bundle (``slot_flip=None``).
+    boundary
+        ``"open"`` (default) discards out-of-range entries. With
+        ``"periodic"``, row indices and reverse offsets wrap modulo
+        ``N = 2**num_system``. Offsets must then be distinct modulo N.
+        Combine coincident coefficients before calling, e.g. use one
+        offset 1 of weight -2 for the two neighbours of a two-site ring.
+        A single half-period shift is its own reverse. Wrapping is
+        one-dimensional, including for a flattened input.
     """
+    if boundary not in ("open", "periodic"):
+        raise ValueError("boundary must be 'open' or 'periodic'")
+    periodic = boundary == "periodic"
     for o in offsets:
         if isinstance(o, bool) or int(o) != o:
             raise ValueError(f"band offsets must be integers, got {o!r}")
@@ -119,6 +130,14 @@ def banded_oracles(offsets: Sequence[int],
     if any(abs(o) >= dimension for o in offsets):
         raise ValueError(
             f"band offsets must satisfy |offset| < 2^num_system = {dimension}")
+    half = dimension // 2
+    if periodic:
+        # Use one representative per shift in (-N/2, N/2]. The half turn
+        # has a single slot even if the caller specified it as -N/2.
+        offsets = [(o + half - 1) % dimension - half + 1 for o in offsets]
+        if len(set(offsets)) != len(offsets):
+            raise ValueError("periodic offsets must be distinct modulo "
+                             "2^num_system. Combine coincident bands first.")
     if any(not math.isfinite(v) for v in values):
         raise ValueError("band values must be finite")
     max_value = max(abs(v) for v in values)
@@ -136,6 +155,8 @@ def banded_oracles(offsets: Sequence[int],
     by_offset = dict(zip(offsets, values))
     if hermitian:
         for o, v in by_offset.items():
+            if periodic and o == half:
+                continue
             if -o not in by_offset:
                 raise ValueError(
                     f"hermitian banded oracles need offsets closed under "
@@ -153,13 +174,17 @@ def banded_oracles(offsets: Sequence[int],
                 "symmetric sparse-oracle construction (the diagonal phase "
                 "contribution is always +1); shift the diagonal or encode "
                 "the Hermitian dilation via from_general_oracles")
-        # Slot layout: (+o, -o) pairs on bit-0-adjacent slots, diagonal
-        # (if present) self-paired after them.
+        # Put reverse pairs on bit-0-adjacent slots, then the fixed
+        # points of negation (diagonal and periodic half turn).
         ordered = []
         for o in sorted(o for o in by_offset if o > 0):
-            ordered.extend([o, -o])
+            if not (periodic and o == half):
+                ordered.extend([o, -o])
+        paired = len(ordered)
         if 0 in by_offset:
             ordered.append(0)
+        if periodic and half in by_offset:
+            ordered.append(half)
     else:
         ordered = list(offsets)
 
@@ -169,7 +194,7 @@ def banded_oracles(offsets: Sequence[int],
     if hermitian:
         slot_flip = []
         for s in range(d_padded):
-            if s < d and ordered[s] != 0:
+            if s < paired:
                 slot_flip.append(s ^ 1)
             else:
                 slot_flip.append(s)
@@ -193,14 +218,23 @@ def banded_oracles(offsets: Sequence[int],
         a = quantized_angle(v, h, value_bits) if v != 0.0 else 0
         angle_bits.extend((a >> k) & 1 for k in range(value_bits))
         signs.append(1 if v < 0.0 else 0)
-        uppers.append(1 if (hermitian and o < 0) else 0)
-        if o > 0:
+        if periodic:
+            # O_val sees row i. Its column is (i - o) mod N. Hence
+            # i < column iff i < (o mod N). Keep the comparator's
+            # underflow bit for this test. Dilation supplies its own upper.
+            uppers.append(int(hermitian and o != 0))
+            cmp_constants.append(o % dimension if hermitian else 0)
+            cmp_inverts.append(1)
+        elif o > 0:
+            uppers.append(0)
             cmp_constants.append(o)
             cmp_inverts.append(0)
         elif o < 0:
+            uppers.append(int(hermitian))
             cmp_constants.append(dimension - abs(o))
             cmp_inverts.append(1)
         else:
+            uppers.append(0)
             cmp_constants.append(0)  # constant-true comparator
             cmp_inverts.append(0)
         skips.append(1 if (a == 0 and v >= 0.0) else 0)
@@ -287,8 +321,9 @@ def banded_oracles(offsets: Sequence[int],
 
         Per slot: a slot match into ``work[0]``, the boundary comparator
         (inlined Draper form of ``cmp_ge_constant_qft``) into ``work[1]``,
-        XOR loads controlled on the (match, valid) pair, then explicit
-        uncomputation. Each per-slot block is its own inverse and blocks
+        XOR loads, then explicit uncomputation. In open mode the
+        comparator gates every load. In periodic mode it gates only
+        the upper bit. Each per-slot block is its own inverse and blocks
         for distinct slots commute, so this kernel is an involution and
         doubles as ``o_val_adj``.
         """
@@ -336,12 +371,18 @@ def banded_oracles(offsets: Sequence[int],
                     h(work[1])
                 if cmp_inverts[s] == 0:
                     x(work[1])
-                # XOR loads on the (match, valid) pair.
-                for k in range(vb):
-                    if angle_bits[s * vb + k] == 1:
-                        x.ctrl(work[0], work[1], value_and_sign[k])
-                if signs[s] == 1:
-                    x.ctrl(work[0], work[1], value_and_sign[vb])
+                if periodic:
+                    for k in range(vb):
+                        if angle_bits[s * vb + k] == 1:
+                            x.ctrl(work[0], value_and_sign[k])
+                    if signs[s] == 1:
+                        x.ctrl(work[0], value_and_sign[vb])
+                else:
+                    for k in range(vb):
+                        if angle_bits[s * vb + k] == 1:
+                            x.ctrl(work[0], work[1], value_and_sign[k])
+                    if signs[s] == 1:
+                        x.ctrl(work[0], work[1], value_and_sign[vb])
                 if uppers[s] == 1:
                     x.ctrl(work[0], work[1], value_and_sign[vb + 1])
                 # Comparator uncompute (inlined cmp_ge_constant_qft_adj).
