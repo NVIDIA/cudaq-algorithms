@@ -28,11 +28,11 @@ Integral sources (FCIDUMP / PySCF / Psi4)
 
 `cudaq_algorithms.chemistry` provides three loaders, all returning the
 same ``(one_body, eri, core_energy)`` triple in chemist ``(pq|rs)``
-notation over real spatial orbitals — exactly the arguments
-:func:`cudaq_algorithms.chemistry.qubit_hamiltonian` and the
-double-factorization module expect. Pass the returned ``core_energy`` (or
-``nuclear_repulsion``) as ``scalar_offset``; it is kept classical rather
-than encoded into the operator.
+notation over real orbitals. Pass the first two results to
+:func:`cudaq_algorithms.chemistry.qubit_hamiltonian` and supply
+``core_energy`` or ``nuclear_repulsion`` once as ``scalar_offset`` to
+include the identity contribution. The double-factorization routines
+expect a spatial array and do not consume UHF dictionaries.
 
 FCIDUMP
 ~~~~~~~
@@ -85,8 +85,33 @@ The one-body block is built from ``mean_field.get_hcore()`` — the AO-basis
 core Hamiltonian the mean field actually used (kinetic + nuclear plus any
 ECP, X2C, or QM/MM contribution) — rotated into the MO basis, and the
 two-electron tensor comes from ``ao2mo.full`` restored to the dense
-``(n, n, n, n)`` form. Restricted references only (a single ``mo_coeff``
-matrix); an unrestricted/UHF reference is rejected.
+``(n, n, n, n)`` form. RHF and ROHF use a single ``mo_coeff`` matrix
+and return the same two arrays as before.
+
+For a real UHF reference, alpha and beta orbitals can differ. Here is a
+doublet OH example with the same three-value return contract.
+
+.. code-block:: python
+
+    from pyscf import gto, scf
+    from cudaq_algorithms import chemistry
+
+    mol = gto.M(atom="O 0 0 0; H 0 0 0.97", unit="Angstrom",
+                basis="sto-3g", spin=1)
+    mean_field = scf.UHF(mol).run()
+    if not mean_field.converged:
+        raise RuntimeError("UHF did not converge")
+    one, eri, nuclear = chemistry.from_pyscf(mean_field)
+    h = chemistry.qubit_hamiltonian(one, eri, scalar_offset=nuclear)
+
+Here ``one`` is a dictionary of square ``alpha`` and ``beta`` matrices.
+The ``eri`` dictionary has ``aa``, ``ab`` and ``bb`` tensors of shape
+``(n, n, n, n)``. In ``eri["ab"][p,q,r,s]`` the first pair is alpha,
+the second beta. The beta-alpha tensor is obtained by transposing
+the axes as ``(2, 3, 0, 1)``. The mixed block need not be invariant
+under this exchange. All blocks must share the same orbital dimension.
+:func:`~cudaq_algorithms.chemistry.spin_orbital_tensors` accepts these
+dictionaries directly and interleaves the alpha and beta modes.
 
 Psi4
 ~~~~
