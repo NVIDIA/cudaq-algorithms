@@ -340,6 +340,37 @@ reflection observable would expand to ``2^num_ancilla`` Pauli terms:
 `Walk` refuses above 20 ancillas. Take Chebyshev data from ``walk_kernel``
 powers on a statevector simulator.
 
+Periodic bands
+~~~~~~~~~~~~~~
+
+By default ``banded_oracles`` clips each band at the two ends
+(``boundary="open"``). For a one-dimensional ring, specify
+``boundary="periodic"`` to place a band of offset ``o`` in row
+``(j + o) % N`` of column ``j``. A negative coefficient keeps its
+sign even at the two corners. This wraps the entire index and cannot
+implement independent periodic axes of a multidimensional grid.
+
+.. code-block:: python
+
+   from cudaq_algorithms.sparse import SparseOracleEncoding, banded_oracles
+
+   oracles = banded_oracles([-1, 0, 1], [-1., 2. + 4. / 9., -1.],
+                            num_system=3, value_bits=8, boundary="periodic")
+   enc = SparseOracleEncoding(oracles, num_system=3)
+
+The eight-site stencil uses three system qubits, seven block ancillas
+and twelve scratch qubits. With three bands padded to four slots,
+``alpha = 4 * (2 + 4/9) = 88/9``. The location oracle and its inverse
+use the same modular shifts in both modes. In periodic mode the
+comparator determines the actual row ordering for the sign phase.
+
+Offsets must be distinct modulo N in periodic mode. Combine coincident
+coefficients before choosing the normalization. For two sites use
+``offsets=[0, 1]`` and ``band_values=[2. + 4. / 9., -2.]``.
+A half-period shift is its own reverse, so supply it only once. The
+:doc:`four-site QSVT example <../examples_rst/block_encodings>`
+uses fewer angle bits for a smaller CPU simulation.
+
 Matrix data versus arithmetic access
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
