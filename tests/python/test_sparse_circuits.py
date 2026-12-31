@@ -283,6 +283,93 @@ def test_banded_oracles_clip_at_the_boundary_and_skip_padded_slots():
         assert _oracle_probe(oracles, 3, 0, row, 1)[1] == row
 
 
+def test_periodic_oracles_on_coherent_input():
+    # Distinct complex amplitudes detect both a permutation and a phase
+    # error, including on the padded slot. Registers are little endian.
+    n, m, vb = 3, 2, VB
+    weights = [-1., -1., 2. + 4. / 9.]
+    offsets = [1, -1, 0]
+    oracles = banded_oracles(offsets, weights, n, vb, boundary="periodic")
+    assert oracles.slot_flip == [1, 0, 2, 3]
+    assert oracles.num_work == 2
+    loc, undo_loc = oracles.o_loc, oracles.o_loc_adj
+    val, undo_val = oracles.o_val, oracles.o_val_adj
+
+    @cudaq.kernel
+    def probe(ket: cudaq.State, stage: int):
+        data = cudaq.qvector(ket)
+        bits = cudaq.qvector(vb + 2)
+        work = cudaq.qvector(2)
+        slot = data[0:m]
+        system = data[m:m + n]
+        loc(slot, system, work)
+        if stage > 0:
+            val(slot, system, bits, work)
+        if stage > 1:
+            undo_val(slot, system, bits, work)
+            undo_loc(slot, system, work)
+
+    ket = random_ket(1 << (n + m), seed=47)
+    expected = np.zeros((3, 1 << (n + m + vb + 4)), dtype=complex)
+    for index, amplitude in enumerate(ket):
+        slot = index % 4
+        col = index // 4
+        row, value = col, 0
+        if slot < 3:
+            row = (col + offsets[slot]) % 8
+            value = quantized_angle(weights[slot], max(weights), vb)
+            value |= int(weights[slot] < 0) << vb
+            value |= int(row < col) << (vb + 1)
+        address = slot + 4 * row
+        expected[0, address] = amplitude
+        expected[1, address + (value << (n + m))] = amplitude
+        expected[2, index] = amplitude
+    for stage, reference in enumerate(expected):
+        result = np.asarray(cudaq.get_state(probe, state_from(ket), stage))
+        np.testing.assert_allclose(result, reference, atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("n, offsets, values, flip", [
+    (1, [-1, 0], [-2., 2.5], [0, 1]),
+    (2, [2], [-1.], [0, 1]),
+    (2, [3, 1, -2, 0], [-1., -1., .5, 2.], [1, 0, 2, 3]),
+    (2, [-1, 0, 1], [-1., 2. + 4. / 9., -1.], [1, 0, 2, 3]),
+])
+def test_periodic_block(n, offsets, values, flip):
+    oracles = banded_oracles(offsets, values, n, VB, boundary="periodic")
+    assert oracles.slot_flip == flip
+    enc = SparseOracleEncoding(oracles, num_system=n)
+    assert enc.alpha == len(flip) * max(map(abs, values))
+    assert enc.num_scratch == VB + 4
+    identity = np.eye(1 << n)
+    matrix = sum(v * np.roll(identity, o, axis=0)
+                 for o, v in zip(offsets, values))
+    expected = quantized_dense(matrix, enc.h, VB) / enc.alpha
+    actual = encoded_matrix(enc)
+    np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(actual, actual.conj().T, atol=1e-10, rtol=0)
+
+
+def test_periodic_dilation():
+    # The dilation supplies its own upper bit. Use asymmetric bands to
+    # distinguish A from its transpose even at the two corners.
+    oracles = banded_oracles([1, -1], [-.8, .3],
+                             2,
+                             VB,
+                             boundary="periodic",
+                             hermitian=False)
+    enc = SparseOracleEncoding.from_general_oracles(oracles, num_system=2)
+    shift = np.roll(np.eye(4), 1, axis=0)
+    a = quantized_dense(-.8 * shift + .3 * shift.T, oracles.h, VB)
+    zero = np.zeros_like(a)
+    scaled = np.block([[zero, a], [a.T, zero]]) / enc.alpha
+    ket = random_ket(8, 9)
+    np.testing.assert_allclose(block_of(enc, enc.encode_kernel(), ket),
+                               scaled @ ket,
+                               atol=1e-10,
+                               rtol=0)
+
+
 # ----------------------------------------------------------------------
 # 3. Consumers on a QROM-backed encoding
 # ----------------------------------------------------------------------
