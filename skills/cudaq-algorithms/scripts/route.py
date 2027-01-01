@@ -33,9 +33,24 @@ PRIMITIVES_LEAVES = [  # (regex, focused record); the front door is added too
     (r"alias.?sampl|aliassamplingprepare|coherent alias|prepare with garbage|\bvose\b",
      "primitives/primitives-alias-sampling.md"),
 ]
-PRIMITIVES_PATTERN = "|".join([r"\bprimitives\b|toffoli.count"] +
-                              [pattern for pattern, _ in PRIMITIVES_LEAVES])
-PRIMITIVES_NAMED = r"\bqrom\b|qroam|unary.iteration|select.swap|alias.?sampl|comparator|\badders?\b|ripple.carry|draper|cuccaro|cdkm"
+PRIMITIVES_NAMED = "|".join(pattern for pattern, _ in PRIMITIVES_LEAVES)
+PRIMITIVES_PATTERN = r"\bprimitives\b|toffoli.count|" + PRIMITIVES_NAMED
+
+# Pool factory names can contain a variant, but only a standalone name
+# denotes the preparation object itself.
+GENERALIZED_UCC = r"(?:uccgsd|upccgsd)"
+UCC = r"\b(?:uccs?d?|" + GENERALIZED_UCC + r")\b"
+NAMED_PREPARATION = r"hartree|givens|slater|" + UCC
+STATE_PREP_OBJECT = NAMED_PREPARATION + (
+    r"|occupation.(state|pattern|bitstring)|determinant|state.prep|inject")
+PHASE_ESTIMATION = r"\bphase[ -]estimation\b|\bqpe\b"
+
+# Factorization by itself also describes integer and matrix operations.
+DF_NAMED = (
+    r"double[_ -]?factor|\b(?:c-df|rc-df|x-df|leaf|leaves|factorization_error)\b|"
+    r"\b(?:explicit|compressed)[_ -]factorization\b|"
+    r"\A(?=[\s\S]*\bfactoriz\w*)(?=[\s\S]*\b(?:eris?|tensors?|integrals?)\b)")
+DF_PATTERN = DF_NAMED + r"|\beri\b|electron.repulsion|two.electron integral"
 
 # One row per family: (record path relative to references/, keyword regex over
 # the lowercased request, named-method regex or None). The keyword regex selects
@@ -46,13 +61,13 @@ PRIMITIVES_NAMED = r"\bqrom\b|qroam|unary.iteration|select.swap|alias.?sampl|com
 # adjoint, convention, angles, compress, speedup) are deliberately absent.
 FAMILIES = [
     ("state-preparation/operator-pools.md",
-     r"operator pool|\bceo\b|uccgsd|upccgsd|excitation pool|amplitude optimi|optimi[sz]e the amplitudes",
-     None),
-    ("state-preparation/state-preparation.md",
-     r"hartree|\buccs?d?\b|givens|slater|occupation.(state|pattern|bitstring)|state.prep|prepar(e|ation)|determinant|(single|double)[_ -]excitation|excitation[_ -]kernel|measurement-assisted|inject",
+     r"operator pool|\bceo\b|excitation pool|amplitude optimi|optimi[sz]e the amplitudes|"
+     + GENERALIZED_UCC, None),
+    ("state-preparation/state-preparation.md", STATE_PREP_OBJECT +
+     r"|prepar(e|ation)|(single|double)[_ -]excitation|excitation[_ -]kernel|measurement-assisted",
      None),
     ("state-preparation/injection-contract.md",
-     r"width|state_prep|inject|consumer|measurement-assisted|feed-forward",
+     r"\bwidths?\b|state_prep|inject|consumer|measurement-assisted|feed-forward",
      None),
     ("trotter/trotter.md",
      r"trotter|time evolution|evolve\b|product formula|suzuki|identity (term|phase|coefficient)|estimate_trotter",
@@ -61,8 +76,8 @@ FAMILIES = [
      r"qsvt|\bqsp\b|qsppack|phase sequence|phase factors|qsp angles|phase angles|polynomial (transform|filter)|real-time recovery|recover",
      r"qsvt|\bqsp\b|qsppack|phase sequence|phase factors"),
     ("qubitization/qubitization.md",
-     r"\bwalk\b|moment|chebyshev|qubitization|\bkrylov\b|phase estimation|\bqpe\b",
-     r"chebyshev|\bkrylov\b|qubitization|\bwalk\b"),
+     r"\bwalk\b|\bmoments?\b|chebyshev|qubitization|\bkrylov\b|" +
+     PHASE_ESTIMATION, r"chebyshev|\bkrylov\b|qubitization|\bwalk\b"),
     ("block-encoding/block-encoding.md",
      r"block.encod|paulilcu|\blcu\b|postselect|encoding protocol|controlled select",
      r"block.encod|controlled select|paulilcu|\blcu\b"),
@@ -73,9 +88,7 @@ FAMILIES = [
     ("conventions/kernel-boundaries.md",
      r"ternary|heredoc|ifexp|cudaq\.adjoint|cudaq\.control|empty list|marshal|kernel boundar|control.set",
      None),
-    ("double-factorization/double-factorization.md",
-     r"double.factor|factoriz|\beri\b|\bleaves\b|\bleaf\b|electron.repulsion|two.electron integral|c-df|x-df|rc-df",
-     r"double.factor|factoriz|\bc-df\b|\bx-df\b|\bleaf\b|\bleaves\b"),
+    ("double-factorization/double-factorization.md", DF_PATTERN, DF_NAMED),
     ("chemistry/chemistry-bridges.md",
      r"pyscf|fcidump|psi4|chemistry|integrals|molecul|hamiltonian from|sto-3g|6-31g|cc-pv[dtq]z|def2-",
      None),
@@ -83,16 +96,11 @@ FAMILIES = [
      r"bravyi|jordan|fermion|transform selection|parity string",
      r"jordan.wigner|bravyi.kitaev"),
     ("simulation/simulation-analysis.md",
-     r"statevector|sim_utils|good.subspace|shots|simulator result|hardware",
-     None),
+     r"statevector|sim_utils|good.subspace|simulator result", None),
 ]
 ROUTES = [(pattern, rec) for rec, pattern, _ in FAMILIES]
 EXPLICIT_ROUTES = [(named, rec) for rec, _, named in FAMILIES if named]
 
-# Words that name a state-preparation object. Only these promote the
-# state-preparation family selector to the first position; protocol vocabulary
-# such as "controlled" or "adjoint" belongs to every walk/QSVT consumer.
-STATE_PREP_OBJECT = r"hartree|givens|slater|\buccs?d?\b|occupation.(state|pattern|bitstring)|determinant|state.prep|inject"
 EXCITATION_PREPARATION = (
     r"\b(?:fermionic?\s+)?excitation[ -](?:operators?|generators?|kernels?|rotations?)\b|"
     r"\b(?:single|double)[_ -]excitations?\b|\bfermionic excitations\b")
@@ -107,10 +115,9 @@ DF_API = (
     r"explicit_eigendecomposition_double_factorization|reconstruct_eri|"
     r"factorization_error|modified_one_body_integrals|double_factorization_one_norm|doublefactorization)\b"
 )
-NORM_OPERATION = (
-    r"\bdouble_factorization_one_norm\b|"
-    r"\A(?=[\s\S]*\b(?:double.factor\w*|factoriz\w*|df|eri|leaf|leaves)\b)"
-    r"[\s\S]*?\b(?:one[ -]norm|lcu[ -]norm)\b")
+NORM_OPERATION = (r"\bdouble_factorization_one_norm\b|"
+                  r"\A(?=[\s\S]*(?:" + DF_PATTERN + r"|\bdf\b))"
+                  r"[\s\S]*?\b(?:one[ -]norm|lcu[ -]norm)\b")
 
 
 def operation_negated(text: str, start: int, end: int | None = None) -> bool:
@@ -187,8 +194,9 @@ def preparation_requested(text: str,
             low):
         if operation_negated(low, match.start()):
             continue
-        before = re.search("(?:" + EXCITATION_PREPARATION + r")\s+to\s*$",
-                           low[:match.start()])
+        before = re.search(
+            "(?:" + EXCITATION_PREPARATION + "|" + UCC +
+            r"(?:\s+ansatz)?)\s+to\s*$", low[:match.start()])
         if before and not operation_negated(low, before.start()):
             return True
         tail = re.split(r"[.;\n]", low[match.end():])[0]
@@ -205,8 +213,8 @@ def preparation_requested(text: str,
                 objects, low[:match.start()]):
             # Named noun phrases such as "Slater state preparation".
             if re.search(
-                    r"(?:slater|hartree.fock|ucc|occupation|excitation)\s+(?:state\s+)?$",
-                    low[:match.start()]):
+                    r"(?:slater|hartree.fock|occupation|excitation|" + UCC +
+                    r")\s+(?:state\s+)?$", low[:match.start()]):
                 return True
     return False
 
@@ -272,7 +280,7 @@ HF_PREPARATION = (r"\bhartree_fock_occupation\b|"
                   r"\b(?:hartree.fock|hf)\b.{0,60}\bprepar\w*|"
                   r"\bprepar\w*.{0,60}\b(?:hartree.fock|hf)\b")
 HF_RECORD = "state-preparation/state-preparation-kernel-hartree-fock-occupation.md"
-OTHER_PREPARATION = r"givens|slater|\bucc(?:sd|gsd)?\b|upccgsd|excitation|operator pool|\bceo\b"
+OTHER_PREPARATION = r"givens|slater|excitation|operator pool|\bceo\b|" + UCC
 
 # Supplemental input checks do not select families or consume starting paths.
 INPUT_STATE_FAMILIES = ("state-preparation/", "block-encoding/",
@@ -309,6 +317,17 @@ def dense_reference_wanted(records: list[str], text: str) -> bool:
             and (REFS / "conventions/ordering.md").is_file())
 
 
+def dense_checkpoint_wanted(records: list[str], text: str) -> bool:
+    """Link the self-test for dense chemistry without displacing its contracts."""
+    if dense_reference_wanted(records, text):
+        return True
+    if "chemistry/chemistry-bridges.md" not in records:
+        return False
+    check = r"\b(?:dense|exact (?:sector |ground[ -]state )?energ(?:y|ies)|exact diagonalization)\b"
+    return bool(re.search(
+        check, text, re.I)) and (REFS / "conventions/ordering.md").is_file()
+
+
 def resolve_placeholders(text: str) -> str:
     """Emit executable paths: the skill directory replaces documentation placeholders."""
     skill_dir = str(REFS.parent)
@@ -338,8 +357,8 @@ MOLECULE_OBJECT = (
 LATTICE_OBJECT = r"spin.chain|spin.lattice|lattice|domain.wall|hubbard|ising|heisenberg|xxz|magneti[sz]|hopping|half.filling"
 SCIENCE_ROUTES = [
     (MOLECULE_OBJECT,
-     r"energ|ground|gap|spectrum|reference|overlap|qubit|correlat|hamiltonian",
-     ["chemistry/chemistry-bridges.md"], True),
+     r"energ|ground|gap|spectrum|reference|overlap|qubit|correlat|hamiltonian|"
+     + PHASE_ESTIMATION, ["chemistry/chemistry-bridges.md"], True),
     (LATTICE_OBJECT, r"evol|quench|dynamics|\btimes?\b|time.depend|transport",
      ["trotter/trotter.md"], True),
     (LATTICE_OBJECT,
@@ -396,7 +415,7 @@ def mentions_molecule(text: str) -> bool:
 # Queries naming an algorithm that is not a packaged primitive get a note
 # with the packaged building blocks instead of a misroute.
 NOTES = [
-    (r"phase estimation|\bqpe\b",
+    (PHASE_ESTIMATION,
      "Quantum phase estimation is not a packaged primitive. Building blocks: "
      "the block encoding's walk-step kernels (`walk_step_kernel`, "
      "`adjoint_walk_step_kernel`, their controlled forms, `prepare_kernel`) "
@@ -454,7 +473,7 @@ def standalone_kernel(text: str) -> bool:
     if re.search(r"\brecover_real_time_evolution\b", low) or notes(text):
         return False
     if re.search(
-            r"hartree|givens|slater|\buccs?d?\b|state_prep|sim_utils|good.subspace|"
+            NAMED_PREPARATION + r"|state_prep|sim_utils|good.subspace|"
             r"\b(?:chemistry|fermion|stateprep|sim|df)\.[a-z_]\w*", low):
         return False
     return not any((re.search(obj, low) or
@@ -505,8 +524,8 @@ def route(text: str) -> list[str]:
     if re.search(NORM_OPERATION, low):
         low = re.sub(r"\blcu[ -]+(?:one[ -])?norm\b", "one-norm", low)
         low = re.sub(r"\bidentity coefficient\b", "", low)
-    elif re.search(r"double.factor|factoriz|\beri\b|\bdf\b",
-                   low) and re.search(r"\bcost\b", low):
+    elif re.search(DF_PATTERN + r"|\bdf\b", low) and re.search(
+            r"\bcost\b", low):
         low = re.sub(r"\bidentity coefficient\b", "", low)
     molecule = mentions_molecule(text)
     out = []
@@ -518,6 +537,11 @@ def route(text: str) -> list[str]:
             for leaf_pattern, leaf in PRIMITIVES_LEAVES:
                 if re.search(leaf_pattern, low) and leaf not in out:
                     out.append(leaf)
+    # A shot or hardware question can qualify a numerical operation. Keep
+    # its analysis guide behind any explicitly requested provider contract.
+    if re.search(r"\b(?:shots?|hardware)\b", low) and any(
+            rec.startswith(DENSE_REFERENCE_FAMILIES) for rec in out):
+        out.append("simulation/simulation-analysis.md")
     if preparation and "state-preparation/state-preparation.md" not in out[:1]:
         out = ["state-preparation/state-preparation.md"] + [
             r for r in out if r != "state-preparation/state-preparation.md"
@@ -1314,7 +1338,7 @@ def default_delivery(head: str,
                      table=True))
         contracts.append(excerpts[-1])
     excerpts.sort(key=lambda excerpt: excerpt.priority)
-    dense_pointer = (dense_reference_wanted(records, text)
+    dense_pointer = (dense_checkpoint_wanted(records, text)
                      and DENSE_REFERENCE_LABEL not in "".join(top))
     checks = []
     if preparation or any(
@@ -1626,7 +1650,7 @@ def main() -> None:
             f"Input-state representation: {REFS / 'conventions/ordering.md'}"
             "#product-state-amplitudes (product recipe only for product "
             "inputs; verify entangled inputs without assuming factorization)")
-    if dense_reference_wanted(recs + direct + focused, text):
+    if dense_checkpoint_wanted(recs + direct + focused, text):
         print(
             f"Dense references: {REFS / 'conventions/ordering.md'}"
             "#dense-operator-self-test (run the self-test before trusting any "

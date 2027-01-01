@@ -30,6 +30,82 @@ def cli(prompt, *options):
         text=True).stdout
 
 
+@pytest.mark.parametrize("ansatz", ["UCCSD", "UCCGSD", "UpCCGSD"])
+def test_prepare_ansatz_before_walk(ansatz):
+    prompt = f"Prepare the {ansatz} ansatz state and run the qubitization walk on it."
+    assert router.preparation_requested(prompt)
+    records = router.route(prompt)
+    assert records[0] == PREP
+    assert "qubitization/qubitization.md" in records
+    assert PREP in router.route(f"Apply {ansatz} in a basic CUDA-Q kernel.")
+    assert router.preparation_requested(
+        f"Use the {ansatz} ansatz to prepare a state, then run the walk.")
+
+
+@pytest.mark.parametrize("method,leaf", [
+    ("add_constant", "arithmetic"),
+    ("UnaryIterationKernels", "unary-iteration"),
+    ("Vose", "alias-sampling"),
+])
+def test_named_leaf_precedes_default_science_route(method, leaf):
+    prompt = f"Use {method} to prepare an input for a spin chain quench."
+    assert router.route(prompt)[:2] == [
+        "primitives/primitives.md", f"primitives/primitives-{leaf}.md"
+    ]
+
+
+@pytest.mark.parametrize("prompt", [
+    "Use Shor's algorithm to factorize 15.",
+    "Cholesky factorization of a covariance matrix in numpy.",
+    "Sample 1000 shots of a GHZ circuit and plot the histogram.",
+    "Run my circuit on IonQ hardware.",
+    "What network bandwidth does the simulator need?",
+    "Momentum-space Hubbard model dispersion.",
+])
+def test_generic_terms_do_not_select_library_documents(prompt):
+    assert not router.route(prompt)
+    assert not router.focused_records(prompt)
+
+
+@pytest.mark.parametrize("prompt,record", [
+    ("Factorize the integral tensor.", DF),
+    ("Compare double factorization with the supplied leaves.", DF),
+    ("Estimate shots for a PauliLCU block encoding.",
+     "simulation/simulation-analysis.md"),
+    ("Can I use sim_utils on hardware?", "simulation/simulation-analysis.md"),
+    ("What register width does the provider require?",
+     "state-preparation/injection-contract.md"),
+    ("Estimate the first two moments.", "qubitization/qubitization.md"),
+])
+def test_library_context_retains_positive_matches(prompt, record):
+    assert record in router.route(prompt)
+
+
+@pytest.mark.parametrize("method", ["QPE", "quantum phase estimation"])
+def test_molecular_phase_estimation_keeps_both_stages_and_capability_note(
+        method):
+    prompt = f"Run {method} on LiH."
+    assert set(router.route(prompt)) == {
+        "chemistry/chemistry-bridges.md", "application-composition.md",
+        "qubitization/qubitization.md"
+    }
+    assert "phase estimation is not a packaged primitive" in cli(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Compute molecular energies from chemistry integrals with a dense Hamiltonian check.",
+    "Build chemistry.qubit_hamiltonian from one_body and eri, compare exact sector energies.",
+])
+def test_chemistry_dense_check_is_reachable_within_budget(prompt):
+    source = router.REFS / "conventions/ordering.md"
+    assert "## Dense-operator self-test" in source.read_text()
+    output = cli(prompt)
+    assert router.output_budget_size(output) <= router.DEFAULT_OUTPUT_BYTES
+    assert output.count("\n") <= router.DEFAULT_OUTPUT_LINES
+    for text in (output, cli(prompt, "--paths")):
+        assert f"{source}#dense-operator-self-test" in text
+
+
 @pytest.mark.parametrize("options", [(), ("--compact", ),
                                      ("--stage", "contract")])
 def test_requested_preparation_contract_is_complete_or_fetchable(options):
